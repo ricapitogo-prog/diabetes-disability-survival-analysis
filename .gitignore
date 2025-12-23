@@ -1,0 +1,19 @@
+# Data files (HRS is restricted-use)
+   *.csv
+   *.sas7bdat
+   *.dta
+   data/
+
+   # R specific
+   .Rhistory
+   .RData
+   .Rproj.user
+   *.Rproj
+
+   # Output files that regenerate
+   *.log
+   *.aux
+   *.tex
+
+   # Keep specific output files
+   !tables/*.csv

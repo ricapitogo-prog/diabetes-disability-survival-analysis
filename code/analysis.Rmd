@@ -1,0 +1,2227 @@
+---
+title: "Final Project Analysis"
+author: "Rica Pitogo"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    theme: flatly
+    code_folding: hide
+    df_print: paged
+  pdf_document:
+    latex_engine: xelatex
+    toc: true
+    toc_depth: '3'
+    keep_tex: true
+    fig_caption: yes
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 10,
+  fig.height = 6,
+  cache = FALSE
+)
+```
+
+#Phase 1: Data Preparation
+For this phase, the following steps will be undertaken:
+1. Reshape data from wide to long format
+2. Create ADL scores for all waves
+3. Calculate time variables and diabetes duration
+
+```{r clean_dataset}
+library(tidyverse)
+
+analytic_sample <- read.csv("hrs_diabetes_wave13_clean.csv")
+cat("Starting with Wave 13 sample:", nrow(analytic_sample), "individuals\n\n")
+```
+
+## Defining variables to reshape
+
+```{r defining_variables, echo=FALSE}
+# Time-invariant variables (stay as-is)
+invariant_vars <- c(
+  "RAHHIDPN",           # ID
+  "RABYEAR",            # Birth year
+  "RADYEAR",            # Death year
+  "RAGENDER",           # Gender
+  "RARACEM",            # Race
+  "RAHISPAN",           # Hispanic
+  "treatment_intensity", # Baseline treatment
+  "treatment_label",    # Baseline treatment label
+  "has_diabetes_w13"    # Baseline diabetes indicator
+)
+
+# Time-varying variables (need to reshape)
+# These are the ROOT names (without R13, R14, etc. prefix)
+time_varying_roots <- c(
+  "AGEM_B",       # Age in months
+  "DIAB",         # Diabetes diagnosis
+  "DBORLMED",     # Oral meds
+  "DBINSULN",     # Insulin
+  "DBSTAGE",      # Diabetes stage
+  
+  # ADL raw variables
+  "WALKR", "WALKRH", "WALKRE",
+  "DRESS", "DRESSH",
+  "BATH", "BATHH",
+  "EAT", "EATH",
+  "BED", "BEDH", "BEDE",
+  "TOILT", "TOILTH",
+  
+  # IADL
+  "PHONE", "MONEY", "MEDS", "SHOP", "MEALS",
+  
+  # Comorbidities
+  "HIBP", "HEART", "STROK", "CANCR", "LUNG", "ARTHR",
+  
+  # Health behaviors
+  "SMOKEV", "SMOKEN", "DRINK", "PMBMI", "SHLT",
+  
+  # Depression
+  "CESD"
+)
+```
+
+## Reshaping and Combining Waves
+
+```{r reshaping_waves, echo = FALSE}
+#Reshaping each wave separately
+waves <- 13:16
+
+long_data_list <- list()
+
+for (w in waves) {
+  cat("Processing Wave", w, "...\n")
+  
+  # Select invariant variables
+  wave_data <- analytic_sample %>%
+    select(all_of(invariant_vars))
+  
+  # Add wave identifier
+  wave_data$wave <- w
+  
+  # Add time-varying variables for this wave
+  for (var_root in time_varying_roots) {
+    wave_var_name <- paste0("R", w, var_root)
+    
+    # Check if variable exists in dataset
+    if (wave_var_name %in% names(analytic_sample)) {
+      wave_data[[var_root]] <- analytic_sample[[wave_var_name]]
+    } else {
+      wave_data[[var_root]] <- NA
+      cat("  Warning: ", wave_var_name, "not found\n")
+    }
+  }
+  
+  # Store in list
+  long_data_list[[as.character(w)]] <- wave_data
+}
+
+#Combining all waves
+long_data <- bind_rows(long_data_list)
+
+cat("\n=== RESHAPE COMPLETE ===\n")
+cat("Long format dimensions:", nrow(long_data), "rows x", ncol(long_data), "columns\n")
+cat("  - Individuals:", n_distinct(long_data$RAHHIDPN), "\n")
+cat("  - Waves: 13-16 (4 waves)\n")
+cat("  - Expected rows:", n_distinct(long_data$RAHHIDPN) * 4, "\n")
+cat("  - Actual rows:", nrow(long_data), "\n")
+```
+
+## Creating Derived Variables in Long Format
+```{r}
+long_data <- long_data %>%
+  mutate(
+    # Age in years
+    age_years = AGEM_B / 12,
+    
+    # Time variables
+    time_since_baseline = (wave - 13) * 2,  # Years since Wave 13 (2016)
+    
+    # Calendar year
+    calendar_year = 2016 + (wave - 13) * 2,
+    
+    # ADL indicators (any difficulty/help/equipment)
+    walk_adl = case_when(
+      WALKR == 1 | WALKRH == 1 | WALKRE == 1 ~ 1,
+      TRUE ~ 0
+    ),
+    dress_adl = case_when(
+      DRESS == 1 | DRESSH == 1 ~ 1,
+      TRUE ~ 0
+    ),
+    bath_adl = case_when(
+      BATH == 1 | BATHH == 1 ~ 1,
+      TRUE ~ 0
+    ),
+    eat_adl = case_when(
+      EAT == 1 | EATH == 1 ~ 1,
+      TRUE ~ 0
+    ),
+    bed_adl = case_when(
+      BED == 1 | BEDH == 1 | BEDE == 1 ~ 1,
+      TRUE ~ 0
+    ),
+    toilet_adl = case_when(
+      TOILT == 1 | TOILTH == 1 ~ 1,
+      TRUE ~ 0
+    ),
+    
+    # Total ADL score (0-6)
+    adl_score = walk_adl + dress_adl + bath_adl + 
+                eat_adl + bed_adl + toilet_adl,
+    
+    # IADL indicators
+    phone_iadl = ifelse(PHONE == 1, 1, 0),
+    money_iadl = ifelse(MONEY == 1, 1, 0),
+    meds_iadl = ifelse(MEDS == 1, 1, 0),
+    shop_iadl = ifelse(SHOP == 1, 1, 0),
+    meals_iadl = ifelse(MEALS == 1, 1, 0),
+    
+    # Total IADL score (0-5)
+    iadl_score = phone_iadl + money_iadl + meds_iadl + 
+                 shop_iadl + meals_iadl,
+    
+    # Comorbidity count
+    comorbidity_count = (HIBP == 1) + (HEART == 1) + (STROK == 1),
+    
+    # Binary ADL outcome
+    any_adl = ifelse(adl_score > 0, 1, 0)
+  )
+```
+
+## Data Quality Check
+```{r data_check, echo=FALSE}
+# Check observations per person
+obs_per_person <- long_data %>%
+  group_by(RAHHIDPN) %>%
+  summarise(n_waves = n()) %>%
+  count(n_waves)
+
+cat("Observations per person:\n")
+print(obs_per_person)
+
+# Check ADL score distribution by wave
+cat("\nADL score by wave:\n")
+adl_by_wave <- long_data %>%
+  group_by(wave) %>%
+  summarise(
+    n = sum(!is.na(adl_score)),
+    mean_adl = mean(adl_score, na.rm = TRUE),
+    sd_adl = sd(adl_score, na.rm = TRUE),
+    pct_any_adl = mean(any_adl, na.rm = TRUE) * 100
+  )
+print(adl_by_wave)
+```
+
+## Save Long Format Dataset
+```{r dave_longdata, echo=FALSE}
+write.csv(long_data, "hrs_diabetes_longitudinal.csv", row.names = FALSE)
+
+cat("\n✓ Long format dataset saved: hrs_diabetes_longitudinal.csv\n")
+```
+
+## Quick Visualization of Trajectories
+```{r data_visualization, echo=FALSE}
+library(ggplot2)
+
+# Mean ADL trajectory by treatment group
+trajectory_plot <- long_data %>%
+  filter(!is.na(treatment_label) & !is.na(adl_score)) %>%
+  group_by(treatment_label, time_since_baseline) %>%
+  summarise(
+    mean_adl = mean(adl_score, na.rm = TRUE),
+    se_adl = sd(adl_score, na.rm = TRUE) / sqrt(n()),
+    .groups = "drop"
+  ) %>%
+  ggplot(aes(x = time_since_baseline, y = mean_adl, 
+             color = treatment_label, group = treatment_label)) +
+  geom_line(size = 1.2) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = mean_adl - 1.96*se_adl, 
+                    ymax = mean_adl + 1.96*se_adl), 
+                width = 0.2) +
+  scale_color_brewer(palette = "Set2") +
+  labs(
+    title = "ADL Disability Trajectories by Treatment Intensity",
+    subtitle = "Mean ± 95% CI",
+    x = "Years Since Baseline (2016)",
+    y = "Mean ADL Score (0-6)",
+    color = "Treatment Intensity"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+
+print(trajectory_plot)
+
+# Save plot
+ggsave("adl_trajectories_by_treatment.png", 
+       trajectory_plot, 
+       width = 10, height = 6, dpi = 300)
+```
+
+#Phase 2: Attrition and Missing Data Analysis
+For this phase, we will explore attrition and analyse missing data
+``` {r libraries}
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+library(naniar)
+
+long_data <- read.csv("hrs_diabetes_longitudinal.csv")
+
+cat("=== ATTRITION ANALYSIS ===\n\n")
+cat("Analytic sample at baseline (Wave 13):", 
+    n_distinct(long_data$RAHHIDPN), "individuals\n\n")
+```
+
+## Pattern of Observations Over Time
+```{r}
+cat("1. OBSERVATION PATTERNS\n")
+cat("=" %>% rep(50) %>% paste(collapse = ""), "\n\n")
+
+# Count observations per person
+obs_pattern <- long_data %>%
+  group_by(RAHHIDPN) %>%
+  summarise(
+    n_waves = n(),
+    waves_observed = paste(unique(wave), collapse = ", ")
+  ) %>%
+  count(n_waves, name = "n_people") %>%
+  mutate(
+    percent = (n_people / sum(n_people)) * 100,
+    cumulative_pct = cumsum(percent)
+  )
+
+print(obs_pattern)
+
+cat("\n")
+cat("Complete cases (4 waves):", 
+    sum(obs_pattern$n_people[obs_pattern$n_waves == 4]), 
+    "(", round(obs_pattern$percent[obs_pattern$n_waves == 4], 1), "%)\n")
+```
+
+## Sample Size by Wave
+```{r}
+cat("\n2. SAMPLE SIZE AND ATTRITION BY WAVE\n")
+cat("=" %>% rep(50) %>% paste(collapse = ""), "\n\n")
+
+sample_by_wave <- long_data %>%
+  group_by(wave) %>%
+  summarise(
+    n_total = n(),
+    n_with_adl = sum(!is.na(adl_score)),
+    pct_with_adl = (n_with_adl / n_total) * 100,
+    mean_adl = mean(adl_score, na.rm = TRUE)
+  ) %>%
+  mutate(
+    calendar_year = 2016 + (wave - 13) * 2,
+    attrition_from_baseline = n_total - first(n_total),
+    attrition_pct = (attrition_from_baseline / first(n_total)) * 100
+  )
+
+print(sample_by_wave)
+
+# Visualize attrition
+attrition_plot <- ggplot(sample_by_wave, 
+                         aes(x = calendar_year, y = n_with_adl)) +
+  geom_line(size = 1.2, color = "steelblue") +
+  geom_point(size = 3, color = "steelblue") +
+  geom_text(aes(label = paste0("n=", n_with_adl)), 
+            vjust = -1, size = 4) +
+  labs(
+    title = "Sample Size with Valid ADL Data Across Waves",
+    x = "Calendar Year",
+    y = "Number of Participants",
+    subtitle = "HRS Waves 13-16 (2016-2022)"
+  ) +
+  theme_minimal(base_size = 12) +
+  scale_x_continuous(breaks = seq(2016, 2022, 2)) +
+  ylim(0, max(sample_by_wave$n_with_adl) * 1.15)
+
+print(attrition_plot)
+
+ggsave("attrition_over_time.png", attrition_plot, 
+       width = 8, height = 5, dpi = 300)
+
+```
+
+## Attrition by Treatment Group
+```{r}
+cat("\n3. ATTRITION BY TREATMENT INTENSITY\n")
+cat("=" %>% rep(50) %>% paste(collapse = ""), "\n\n")
+
+attrition_by_treatment <- long_data %>%
+  filter(!is.na(treatment_label)) %>%
+  group_by(treatment_label, wave) %>%
+  summarise(
+    n = n(),
+    n_with_adl = sum(!is.na(adl_score)),
+    pct_with_adl = (n_with_adl / n) * 100,
+    .groups = "drop"
+  ) %>%
+  mutate(calendar_year = 2016 + (wave - 13) * 2)
+
+# Table format
+attrition_table <- attrition_by_treatment %>%
+  select(treatment_label, calendar_year, n_with_adl) %>%
+  pivot_wider(names_from = calendar_year, 
+              values_from = n_with_adl,
+              names_prefix = "Year_")
+
+print(attrition_table)
+
+# Calculate retention rates
+retention_rates <- attrition_by_treatment %>%
+  group_by(treatment_label) %>%
+  mutate(
+    baseline_n = first(n_with_adl),
+    retention_rate = (n_with_adl / baseline_n) * 100
+  ) %>%
+  select(treatment_label, calendar_year, n_with_adl, retention_rate)
+
+cat("\nRetention Rates by Treatment Group:\n")
+print(retention_rates)
+
+# Visualize
+retention_plot <- ggplot(retention_rates, 
+                        aes(x = calendar_year, y = retention_rate, 
+                            color = treatment_label, group = treatment_label)) +
+  geom_line(size = 1.2) +
+  geom_point(size = 3) +
+  scale_color_brewer(palette = "Set2") +
+  labs(
+    title = "Retention Rates by Treatment Intensity",
+    x = "Calendar Year",
+    y = "Retention Rate (%)",
+    color = "Treatment Group",
+    subtitle = "Percentage of baseline sample with ADL data"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom") +
+  scale_x_continuous(breaks = seq(2016, 2022, 2)) +
+  ylim(50, 105)
+
+print(retention_plot)
+
+ggsave("retention_by_treatment.png", retention_plot, 
+       width = 10, height = 6, dpi = 300)
+
+# Test for differential attrition
+cat("\nChi-square test for differential attrition at Wave 16:\n")
+wave16_data <- long_data %>%
+  filter(wave == 16 & !is.na(treatment_label)) %>%
+  mutate(has_adl_data = !is.na(adl_score))
+
+chisq_result <- chisq.test(table(wave16_data$treatment_label, 
+                                 wave16_data$has_adl_data))
+print(chisq_result)
+
+```
+
+## Characteristic of Lost to Follow Up
+```{r}
+cat("\n4. BASELINE CHARACTERISTICS: COMPLETE vs INCOMPLETE FOLLOW-UP\n")
+cat("=" %>% rep(50) %>% paste(collapse = ""), "\n\n")
+
+# Identify complete vs incomplete cases
+# First, count waves with ADL data per person
+waves_per_person <- long_data %>%
+  group_by(RAHHIDPN) %>%
+  summarise(
+    total_waves_with_adl = sum(!is.na(adl_score)),
+    .groups = "drop"
+  )
+
+# Then merge with baseline data
+baseline_data <- long_data %>%
+  filter(wave == 13) %>%
+  left_join(waves_per_person, by = "RAHHIDPN") %>%
+  mutate(
+    complete_case = ifelse(total_waves_with_adl == 4, 
+                           "Complete (4 waves)", 
+                           "Incomplete (<4 waves)")
+  )
+
+# Check the distribution
+cat("Complete case distribution:\n")
+print(table(baseline_data$complete_case, useNA = "always"))
+
+# Compare baseline characteristics
+comparison_vars <- c("age_years", "RAGENDER", "RARACEM", 
+                     "adl_score", "PMBMI", "CESD", "comorbidity_count")
+
+comparison_summary <- baseline_data %>%
+  select(complete_case, all_of(comparison_vars)) %>%
+  group_by(complete_case) %>%
+  summarise(
+    n = n(),
+    mean_age = mean(age_years, na.rm = TRUE),
+    pct_female = mean(RAGENDER == 2, na.rm = TRUE) * 100,
+    mean_baseline_adl = mean(adl_score, na.rm = TRUE),
+    mean_bmi = mean(PMBMI, na.rm = TRUE),
+    mean_cesd = mean(CESD, na.rm = TRUE),
+    mean_comorbidities = mean(comorbidity_count, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print(comparison_summary)
+
+# Statistical tests
+cat("\nT-tests comparing complete vs incomplete cases:\n\n")
+
+# Check that we have both groups
+if (length(unique(baseline_data$complete_case)) == 2) {
+  
+  cat("Age: ")
+  t_age <- t.test(age_years ~ complete_case, data = baseline_data)
+  cat("p =", round(t_age$p.value, 4), "\n")
+  
+  cat("Baseline ADL: ")
+  t_adl <- t.test(adl_score ~ complete_case, data = baseline_data)
+  cat("p =", round(t_adl$p.value, 4), "\n")
+  
+  cat("BMI: ")
+  t_bmi <- t.test(PMBMI ~ complete_case, data = baseline_data)
+  cat("p =", round(t_bmi$p.value, 4), "\n")
+  
+} else {
+  cat("WARNING: Cannot perform t-tests - need exactly 2 groups\n")
+  cat("Complete case groups found:", unique(baseline_data$complete_case), "\n")
+  cat("\nThis may mean:\n")
+  cat("  - All participants have complete data (no attrition), OR\n")
+  cat("  - All participants have incomplete data\n")
+  cat("\nGroup sizes:\n")
+  print(table(baseline_data$complete_case))
+}
+
+```
+
+## Missing Data Visualization
+```{r}
+cat("\n5. MISSING DATA PATTERNS\n")
+cat("=" %>% rep(50) %>% paste(collapse = ""), "\n\n")
+
+# Select key variables for missing data viz
+missing_viz_data <- long_data %>%
+  filter(!is.na(treatment_label)) %>%
+  select(RAHHIDPN, wave, treatment_label, age_years, 
+         adl_score, PMBMI, CESD, comorbidity_count)
+
+# Missing data summary
+miss_summary <- missing_viz_data %>%
+  group_by(wave) %>%
+  miss_var_summary()
+
+print(miss_summary)
+
+# Visualize missing patterns
+missing_plot <- missing_viz_data %>%
+  select(-RAHHIDPN, -treatment_label) %>%
+  vis_miss() +
+  labs(title = "Missing Data Pattern Across All Waves")
+
+print(missing_plot)
+
+```
+
+## Mortality Analysis
+```{r}
+cat("\n6. MORTALITY DURING FOLLOW-UP\n")
+cat("=" %>% rep(50) %>% paste(collapse = ""), "\n\n")
+
+mortality_data <- long_data %>%
+  filter(wave == 13) %>%
+  mutate(
+    died_during_study = !is.na(RADYEAR) & RADYEAR <= 2022,
+    death_year = RADYEAR
+  )
+
+cat("Deaths during 2016-2022:", 
+    sum(mortality_data$died_during_study, na.rm = TRUE), "\n")
+cat("Percentage:", 
+    round(mean(mortality_data$died_during_study, na.rm = TRUE) * 100, 1), 
+    "%\n\n")
+
+# Mortality by treatment group
+mortality_by_treatment <- mortality_data %>%
+  filter(!is.na(treatment_label)) %>%
+  group_by(treatment_label) %>%
+  summarise(
+    n = n(),
+    n_deaths = sum(died_during_study, na.rm = TRUE),
+    mortality_pct = (n_deaths / n) * 100
+  )
+
+print(mortality_by_treatment)
+```
+
+## Comparing ADL: Died vs. Survives
+```{r}
+# Compare baseline ADL: Died vs Survived
+mortality_baseline <- long_data %>%
+  filter(wave == 13) %>%
+  mutate(
+    died_during_study = !is.na(RADYEAR) & RADYEAR <= 2022,
+    survival_status = ifelse(died_during_study, "Died", "Survived")
+  )
+
+# Compare baseline characteristics
+mortality_baseline %>%
+  group_by(survival_status) %>%
+  summarise(
+    n = n(),
+    mean_age = mean(age_years, na.rm = TRUE),
+    mean_baseline_adl = mean(adl_score, na.rm = TRUE),
+    pct_any_adl = mean(adl_score > 0, na.rm = TRUE) * 100
+  )
+
+# T-test: Did those who died have worse baseline ADL?
+t.test(adl_score ~ survival_status, data = mortality_baseline)
+```
+#Phase 3: Linear Mixed Effects Model
+```{r}
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+library(knitr)
+library(kableExtra)
+
+long_data <- read.csv("hrs_diabetes_longitudinal.csv")
+
+# Convert treatment_label to factor with reference group
+long_data <- long_data %>%
+  mutate(
+    treatment_label = factor(treatment_label, 
+                             levels = c("Oral only", "No medications", "Insulin")),
+    # Center time at baseline
+    time_years = time_since_baseline
+  )
+
+cat("=== LINEAR MIXED-EFFECTS MODELS ===\n\n")
+cat("Sample size:", n_distinct(long_data$RAHHIDPN), "individuals\n")
+cat("Total observations:", nrow(long_data), "\n")
+cat("Reference group: Oral only\n\n")
+```
+
+## Model 1: Unconditional Means Model (ICC)
+```{r}
+cat("MODEL 1: UNCONDITIONAL MEANS (Variance Decomposition)\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+model1 <- lmer(adl_score ~ 1 + (1 | RAHHIDPN),
+               data = long_data,
+               REML = TRUE)
+
+# Extract variance components
+vc1 <- as.data.frame(VarCorr(model1))
+between_var <- vc1$vcov[1]  # Between-person variance
+within_var <- vc1$vcov[2]   # Within-person variance (residual)
+total_var <- between_var + within_var
+icc <- between_var / total_var
+
+cat("Between-person variance:", round(between_var, 4), "\n")
+cat("Within-person variance:", round(within_var, 4), "\n")
+cat("ICC (Intraclass Correlation):", round(icc, 4), "\n")
+cat("Interpretation:", round(icc*100, 1), "% of variance is between individuals\n\n")
+```
+
+## Model 2: Unconditional Growth Model
+```{r}
+cat("MODEL 2: UNCONDITIONAL GROWTH (Time Effect Only)\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+model2 <- lmer(adl_score ~ time_years + 
+                (time_years | RAHHIDPN),
+               data = long_data,
+               REML = TRUE)
+
+summary(model2)
+
+cat("\nModel 2 Fixed Effects:\n")
+fixef_m2 <- tidy(model2, effects = "fixed", conf.int = TRUE)
+print(fixef_m2)
+
+# Interpretation
+intercept_m2 <- fixef(model2)[1]
+slope_m2 <- fixef(model2)[2]
+
+cat("\nInterpretation:\n")
+cat("  - Average baseline ADL:", round(intercept_m2, 3), "\n")
+cat("  - Average change per year:", round(slope_m2, 3), "\n")
+cat("  - Over 6 years, average change:", round(slope_m2 * 6, 3), "\n")
+
+if (slope_m2 < 0) {
+  cat("  - NEGATIVE slope = ADL scores DECREASE (apparent improvement)\n")
+} else {
+  cat("  - POSITIVE slope = ADL scores INCREASE (worsening disability)\n")
+}
+```
+
+## Model 3: Treatment as Predictor of Intercept
+```{r}
+cat("\n\nMODEL 3: TREATMENT EFFECT ON BASELINE ADL\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+model3 <- lmer(adl_score ~ time_years + treatment_label + 
+                (time_years | RAHHIDPN),
+               data = long_data,
+               REML = TRUE)
+
+summary(model3)
+
+cat("\nModel 3 Fixed Effects:\n")
+fixef_m3 <- tidy(model3, effects = "fixed", conf.int = TRUE)
+print(fixef_m3)
+
+cat("\nInterpretation (vs Oral only reference):\n")
+cat("  - No medications baseline difference:", 
+    round(fixef(model3)["treatment_labelNo medications"], 3), "\n")
+cat("  - Insulin baseline difference:", 
+    round(fixef(model3)["treatment_labelInsulin"], 3), "\n")
+```
+
+## Model 4: Treatment x Time Interaction (Primary Model)
+```{r}
+cat("\n\nMODEL 4: TREATMENT × TIME INTERACTION (Primary Analysis)\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+model4 <- lmer(adl_score ~ time_years * treatment_label + 
+                (time_years | RAHHIDPN),
+               data = long_data,
+               REML = TRUE)
+
+summary(model4)
+
+cat("\nModel 4 Fixed Effects:\n")
+fixef_m4 <- tidy(model4, effects = "fixed", conf.int = TRUE)
+print(fixef_m4)
+
+# Test overall interaction
+cat("\nLikelihood Ratio Test: Does treatment modify trajectories?\n")
+anova_test <- anova(model3, model4)
+print(anova_test)
+
+if (anova_test$`Pr(>Chisq)`[2] < 0.05) {
+  cat("\n*** Significant treatment × time interaction (p <", 
+      round(anova_test$`Pr(>Chisq)`[2], 4), ") ***\n")
+  cat("Treatment groups have DIFFERENT rates of change\n")
+} else {
+  cat("\nNo significant treatment × time interaction (p =", 
+      round(anova_test$`Pr(>Chisq)`[2], 4), ")\n")
+  cat("Treatment groups have SIMILAR rates of change\n")
+}
+```
+
+## Model 5: Adjusted Model (Adding Covariates)
+```{r}
+cat("\n\nMODEL 5: ADJUSTED FOR AGE, SEX, COMORBIDITIES\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+# Prepare covariates (baseline values)
+long_data <- long_data %>%
+  group_by(RAHHIDPN) %>%
+  mutate(
+    baseline_age = first(age_years),
+    female = ifelse(RAGENDER == 2, 1, 0),
+    baseline_comorbidities = first(comorbidity_count)
+  ) %>%
+  ungroup()
+
+model5 <- lmer(adl_score ~ time_years * treatment_label + 
+                baseline_age + female + baseline_comorbidities +
+                (time_years | RAHHIDPN),
+               data = long_data,
+               REML = TRUE)
+
+summary(model5)
+
+cat("\nModel 5 Fixed Effects:\n")
+fixef_m5 <- tidy(model5, effects = "fixed", conf.int = TRUE)
+print(fixef_m5)
+```
+
+## Comparing All Models
+```{r}
+cat("\n\nMODEL COMPARISON\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+# AIC/BIC comparison
+model_comparison <- data.frame(
+  Model = c("M1: Unconditional means",
+            "M2: Unconditional growth", 
+            "M3: Treatment main effect",
+            "M4: Treatment × Time",
+            "M5: Adjusted"),
+  AIC = c(AIC(model1), AIC(model2), AIC(model3), AIC(model4), AIC(model5)),
+  BIC = c(BIC(model1), BIC(model2), BIC(model3), BIC(model4), BIC(model5))
+) %>%
+  mutate(
+    Delta_AIC = AIC - min(AIC),
+    Delta_BIC = BIC - min(BIC)
+  )
+
+print(model_comparison)
+
+cat("\nBest model by AIC:", 
+    model_comparison$Model[which.min(model_comparison$AIC)], "\n")
+cat("Best model by BIC:", 
+    model_comparison$Model[which.min(model_comparison$BIC)], "\n")
+```
+
+## Predicted Trajectories from Model 4
+```{r}
+cat("\n\nPREDICTED TRAJECTORIES (Model 4)\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+# Create prediction grid
+pred_data <- expand.grid(
+  time_years = seq(0, 6, by = 2),
+  treatment_label = levels(long_data$treatment_label)
+)
+
+# Get predictions (population-level, no random effects)
+pred_data$predicted_adl <- predict(model4, newdata = pred_data, re.form = NA)
+
+# Reshape for display
+pred_table <- pred_data %>%
+  pivot_wider(names_from = time_years, 
+              values_from = predicted_adl,
+              names_prefix = "Year_")
+
+print(pred_table)
+
+# Calculate slopes for each group
+slopes <- long_data %>%
+  distinct(treatment_label) %>%
+  mutate(
+    intercept = case_when(
+      treatment_label == "Oral only" ~ fixef(model4)["(Intercept)"],
+      treatment_label == "No medications" ~ 
+        fixef(model4)["(Intercept)"] + fixef(model4)["treatment_labelNo medications"],
+      treatment_label == "Insulin" ~ 
+        fixef(model4)["(Intercept)"] + fixef(model4)["treatment_labelInsulin"]
+    ),
+    slope = case_when(
+      treatment_label == "Oral only" ~ fixef(model4)["time_years"],
+      treatment_label == "No medications" ~ 
+        fixef(model4)["time_years"] + fixef(model4)["time_years:treatment_labelNo medications"],
+      treatment_label == "Insulin" ~ 
+        fixef(model4)["time_years"] + fixef(model4)["time_years:treatment_labelInsulin"]
+    ),
+    change_over_6yr = slope * 6
+  )
+
+cat("\nSlopes by Treatment Group:\n")
+print(slopes)
+```
+
+## Visualizing Predicted Trajectories
+```{r}
+trajectory_plot <- ggplot(pred_data, 
+                          aes(x = time_years, y = predicted_adl,
+                              color = treatment_label, group = treatment_label)) +
+  geom_line(size = 1.5) +
+  geom_point(size = 3) +
+  scale_color_brewer(palette = "Set2") +
+  labs(
+    title = "Predicted ADL Trajectories by Treatment Intensity",
+    subtitle = "From Linear Mixed-Effects Model (Model 4)",
+    x = "Years Since Baseline (2016)",
+    y = "Predicted ADL Score (0-6)",
+    color = "Treatment Intensity"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom") +
+  scale_x_continuous(breaks = seq(0, 6, 2))
+
+print(trajectory_plot)
+
+ggsave("predicted_adl_trajectories.png", trajectory_plot,
+       width = 10, height = 6, dpi = 300)
+```
+
+## Saving Model Results
+
+```{r}
+# Save fixed effects
+write.csv(fixef_m4, "model4_fixed_effects.csv", row.names = FALSE)
+write.csv(fixef_m5, "model5_adjusted_fixed_effects.csv", row.names = FALSE)
+write.csv(pred_table, "predicted_trajectories.csv", row.names = FALSE)
+write.csv(model_comparison, "model_comparison.csv", row.names = FALSE)
+
+cat("\n✓ Mixed-effects models complete!\n")
+cat("  Primary model: Model 4 (Treatment × Time interaction)\n")
+cat("  Files saved: model4_fixed_effects.csv, predicted_trajectories.csv\n")
+```
+
+#Phase 5: Sensitivity Analysis (Survivors Only)
+```{r}
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+
+# Load longitudinal data
+long_data <- read.csv("hrs_diabetes_longitudinal.csv")
+
+cat("=== SENSITIVITY ANALYSIS: 6-YEAR SURVIVORS ONLY ===\n\n")
+
+# People who either:
+# 1. Have no death year recorded, OR
+# 2. Died AFTER 2022
+survivors <- long_data %>%
+  group_by(RAHHIDPN) %>%
+  filter(is.na(first(RADYEAR)) | first(RADYEAR) > 2022) %>%
+  ungroup()
+
+cat("Original sample:", n_distinct(long_data$RAHHIDPN), "individuals\n")
+cat("6-year survivors:", n_distinct(survivors$RAHHIDPN), "individuals\n")
+cat("Excluded (died 2016-2022):", 
+    n_distinct(long_data$RAHHIDPN) - n_distinct(survivors$RAHHIDPN), "\n\n")
+
+# Check sample sizes by treatment
+survivors_by_treatment <- survivors %>%
+  filter(wave == 13) %>%
+  count(treatment_label)
+
+cat("Survivors by treatment group:\n")
+print(survivors_by_treatment)
+```
+
+## Compare Baseline Characteristics: Full vs Survivor Sample
+```{r}
+cat("\n\nBASELINE CHARACTERISTICS COMPARISON\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+# Full sample baseline
+full_baseline <- long_data %>%
+  filter(wave == 13) %>%
+  summarise(
+    sample = "Full Sample",
+    n = n(),
+    mean_age = mean(age_years, na.rm = TRUE),
+    mean_adl = mean(adl_score, na.rm = TRUE),
+    pct_any_adl = mean(adl_score > 0, na.rm = TRUE) * 100,
+    pct_insulin = mean(treatment_label == "Insulin", na.rm = TRUE) * 100
+  )
+
+# Survivor baseline
+survivor_baseline <- survivors %>%
+  filter(wave == 13) %>%
+  summarise(
+    sample = "Survivors Only",
+    n = n(),
+    mean_age = mean(age_years, na.rm = TRUE),
+    mean_adl = mean(adl_score, na.rm = TRUE),
+    pct_any_adl = mean(adl_score > 0, na.rm = TRUE) * 100,
+    pct_insulin = mean(treatment_label == "Insulin", na.rm = TRUE) * 100
+  )
+
+comparison <- bind_rows(full_baseline, survivor_baseline)
+print(comparison)
+
+cat("\nKey differences:\n")
+cat("  - Age:", round(survivor_baseline$mean_age - full_baseline$mean_age, 1), 
+    "years younger\n")
+cat("  - Baseline ADL:", 
+    round(survivor_baseline$mean_adl - full_baseline$mean_adl, 3), " lower\n")
+```
+
+## Prepare Survivor Data
+```{r}
+survivors <- survivors %>%
+  mutate(
+    treatment_label = factor(treatment_label, 
+                             levels = c("Oral only", "No medications", "Insulin")),
+    time_years = time_since_baseline,
+    baseline_age = ave(age_years, RAHHIDPN, FUN = function(x) x[1]),
+    female = ifelse(RAGENDER == 2, 1, 0),
+    baseline_comorbidities = ave(comorbidity_count, RAHHIDPN, 
+                                  FUN = function(x) x[1])
+  )
+```
+
+## Refit Model 4 on Survivors Only
+```{r}
+cat("\n\nMODEL 4 - SURVIVORS ONLY: TREATMENT × TIME INTERACTION\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+model4_survivors <- lmer(adl_score ~ time_years * treatment_label + 
+                          (time_years | RAHHIDPN),
+                        data = survivors,
+                        REML = TRUE)
+
+summary(model4_survivors)
+
+cat("\nFixed Effects (Survivors Only):\n")
+fixef_m4_surv <- tidy(model4_survivors, effects = "fixed", conf.int = TRUE)
+print(fixef_m4_surv)
+```
+
+## Refit Model 5 on Survivors Only
+```{r}
+cat("\n\nMODEL 5 - SURVIVORS ONLY: ADJUSTED MODEL\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+model5_survivors <- lmer(adl_score ~ time_years * treatment_label + 
+                          baseline_age + female + baseline_comorbidities +
+                          (time_years | RAHHIDPN),
+                        data = survivors,
+                        REML = TRUE)
+
+summary(model5_survivors)
+
+cat("\nFixed Effects (Survivors, Adjusted):\n")
+fixef_m5_surv <- tidy(model5_survivors, effects = "fixed", conf.int = TRUE)
+print(fixef_m5_surv)
+```
+
+## Compare Full Sample vs Survivors
+```{r}
+cat("\n\nCOMPARISON: FULL SAMPLE vs SURVIVORS ONLY\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+# Reload full sample model results for comparison
+long_data_prep <- long_data %>%
+  mutate(
+    treatment_label = factor(treatment_label, 
+                             levels = c("Oral only", "No medications", "Insulin")),
+    time_years = time_since_baseline,
+    baseline_age = ave(age_years, RAHHIDPN, FUN = function(x) x[1]),
+    female = ifelse(RAGENDER == 2, 1, 0),
+    baseline_comorbidities = ave(comorbidity_count, RAHHIDPN, 
+                                  FUN = function(x) x[1])
+  )
+
+model4_full <- lmer(adl_score ~ time_years * treatment_label + 
+                     (time_years | RAHHIDPN),
+                   data = long_data_prep,
+                   REML = TRUE)
+
+# Extract key coefficients
+comparison_coefs <- data.frame(
+  Parameter = c("Baseline (Oral only)", 
+                "Time slope (Oral only)",
+                "Insulin baseline difference",
+                "Insulin slope difference",
+                "No meds baseline difference", 
+                "No meds slope difference"),
+  Full_Sample = c(
+    fixef(model4_full)["(Intercept)"],
+    fixef(model4_full)["time_years"],
+    fixef(model4_full)["treatment_labelInsulin"],
+    fixef(model4_full)["time_years:treatment_labelInsulin"],
+    fixef(model4_full)["treatment_labelNo medications"],
+    fixef(model4_full)["time_years:treatment_labelNo medications"]
+  ),
+  Survivors_Only = c(
+    fixef(model4_survivors)["(Intercept)"],
+    fixef(model4_survivors)["time_years"],
+    fixef(model4_survivors)["treatment_labelInsulin"],
+    fixef(model4_survivors)["time_years:treatment_labelInsulin"],
+    fixef(model4_survivors)["treatment_labelNo medications"],
+    fixef(model4_survivors)["time_years:treatment_labelNo medications"]
+  )
+) %>%
+  mutate(Difference = Survivors_Only - Full_Sample)
+
+print(comparison_coefs)
+```
+
+## Visualize: Full vs. Survivor Trajectories
+```{r}
+# Predictions from full sample
+pred_full <- expand.grid(
+  time_years = seq(0, 6, by = 0.5),
+  treatment_label = levels(long_data_prep$treatment_label)
+) %>%
+  mutate(
+    predicted_adl = predict(model4_full, newdata = ., re.form = NA),
+    sample = "Full Sample"
+  )
+
+# Predictions from survivors
+pred_survivors <- expand.grid(
+  time_years = seq(0, 6, by = 0.5),
+  treatment_label = levels(survivors$treatment_label)
+) %>%
+  mutate(
+    predicted_adl = predict(model4_survivors, newdata = ., re.form = NA),
+    sample = "Survivors Only"
+  )
+
+# Combine
+pred_combined <- bind_rows(pred_full, pred_survivors)
+
+# Plot comparison
+comparison_plot <- ggplot(pred_combined,
+                         aes(x = time_years, y = predicted_adl,
+                             color = treatment_label, 
+                             linetype = sample,
+                             group = interaction(treatment_label, sample))) +
+  geom_line(size = 1.2) +
+  scale_color_brewer(palette = "Set2") +
+  scale_linetype_manual(values = c("Full Sample" = "solid", 
+                                   "Survivors Only" = "dashed")) +
+  labs(
+    title = "Sensitivity Analysis: Full Sample vs 6-Year Survivors",
+    subtitle = "Comparing predicted ADL trajectories",
+    x = "Years Since Baseline (2016)",
+    y = "Predicted ADL Score (0-6)",
+    color = "Treatment Intensity",
+    linetype = "Analysis Sample"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+
+print(comparison_plot)
+
+ggsave("sensitivity_full_vs_survivors.png", comparison_plot,
+       width = 12, height = 7, dpi = 300)
+```
+
+## Summary of Sensitivity Analysis
+```{r}
+cat("\n\n=== SENSITIVITY ANALYSIS SUMMARY ===\n")
+cat("=" %>% rep(70) %>% paste(collapse = ""), "\n\n")
+
+cat("1. Sample Selection:\n")
+cat("   - Full sample (n =", n_distinct(long_data$RAHHIDPN), 
+    ") includes those who died\n")
+cat("   - Survivors (n =", n_distinct(survivors$RAHHIDPN), 
+    ") excludes", n_distinct(long_data$RAHHIDPN) - n_distinct(survivors$RAHHIDPN),
+    "deaths\n\n")
+
+cat("2. Baseline Differences:\n")
+cat("   - Survivors are", round(full_baseline$mean_age - survivor_baseline$mean_age, 1),
+    "years younger\n")
+cat("   - Survivors have", round(full_baseline$mean_adl - survivor_baseline$mean_adl, 2),
+    "lower baseline ADL\n\n")
+
+cat("3. Model Results:\n")
+if (abs(comparison_coefs$Difference[4]) < 0.02) {
+  cat("   - SIMILAR treatment × time interactions in both samples\n")
+  cat("   - Results are ROBUST to survivor selection\n")
+} else {
+  cat("   - DIFFERENT treatment × time interactions\n")
+  cat("   - Results are SENSITIVE to survivor selection\n")
+}
+
+cat("\n4. Interpretation:\n")
+cat("   - Full sample reflects population experience including mortality\n")
+cat("   - Survivor sample shows trajectories for those who lived 6+ years\n")
+cat("   - Differences indicate degree of informative censoring\n")
+```
+
+## Save Results
+```{r}
+write.csv(fixef_m4_surv, "sensitivity_model4_survivors.csv", row.names = FALSE)
+write.csv(fixef_m5_surv, "sensitivity_model5_survivors.csv", row.names = FALSE)
+write.csv(comparison_coefs, "sensitivity_comparison.csv", row.names = FALSE)
+
+cat("\n✓ Sensitivity analysis complete!\n")
+cat("  Files saved: sensitivity_model4_survivors.csv, sensitivity_comparison.csv\n")
+```
+
+#Phase 6: Creating Publication Ready Tables
+```{r}
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+library(knitr)
+library(kableExtra)
+library(flextable)
+
+# Load data
+long_data <- read.csv("hrs_diabetes_longitudinal.csv")
+
+# Prepare data
+long_data <- long_data %>%
+  mutate(
+    treatment_label = factor(treatment_label, 
+                             levels = c("Oral only", "No medications", "Insulin")),
+    time_years = time_since_baseline,
+    baseline_age = ave(age_years, RAHHIDPN, FUN = function(x) x[1]),
+    female = ifelse(RAGENDER == 2, 1, 0),
+    baseline_comorbidities = ave(comorbidity_count, RAHHIDPN, 
+                                  FUN = function(x) x[1])
+  )
+
+# Identify survivors
+survivors <- long_data %>%
+  group_by(RAHHIDPN) %>%
+  filter(is.na(first(RADYEAR)) | first(RADYEAR) > 2022) %>%
+  ungroup()
+```
+
+## Table 1: Baseline Characteristics by Treatment Group
+```{r}
+cat("Creating Table 1: Baseline Characteristics...\n\n")
+
+baseline_data <- long_data %>%
+  filter(wave == 13) %>%
+  mutate(
+    age_group = cut(age_years, breaks = c(0, 65, 75, 100),
+                    labels = c("<65", "65-74", "≥75")),
+    bmi_category = cut(PMBMI, breaks = c(0, 25, 30, 100),
+                       labels = c("Normal/Underweight", "Overweight", "Obese"))
+  )
+
+# Create summary table
+table1 <- baseline_data %>%
+  group_by(treatment_label) %>%
+  summarise(
+    n = n(),
+    
+    # Age
+    age_mean = mean(age_years, na.rm = TRUE),
+    age_sd = sd(age_years, na.rm = TRUE),
+    
+    # Sex
+    female_n = sum(female == 1, na.rm = TRUE),
+    female_pct = mean(female == 1, na.rm = TRUE) * 100,
+    
+    # Race (White)
+    white_n = sum(RARACEM == 1, na.rm = TRUE),
+    white_pct = mean(RARACEM == 1, na.rm = TRUE) * 100,
+    
+    # Hispanic
+    hispanic_n = sum(RAHISPAN == 1, na.rm = TRUE),
+    hispanic_pct = mean(RAHISPAN == 1, na.rm = TRUE) * 100,
+    
+    # BMI
+    bmi_mean = mean(PMBMI, na.rm = TRUE),
+    bmi_sd = sd(PMBMI, na.rm = TRUE),
+    
+    # Comorbidities
+    hibp_pct = mean(HIBP == 1, na.rm = TRUE) * 100,
+    heart_pct = mean(HEART == 1, na.rm = TRUE) * 100,
+    stroke_pct = mean(STROK == 1, na.rm = TRUE) * 100,
+    comorbid_mean = mean(comorbidity_count, na.rm = TRUE),
+    comorbid_sd = sd(comorbidity_count, na.rm = TRUE),
+    
+    # ADL outcomes
+    adl_mean = mean(adl_score, na.rm = TRUE),
+    adl_sd = sd(adl_score, na.rm = TRUE),
+    any_adl_pct = mean(adl_score > 0, na.rm = TRUE) * 100,
+    
+    # IADL
+    iadl_mean = mean(iadl_score, na.rm = TRUE),
+    iadl_sd = sd(iadl_score, na.rm = TRUE),
+    
+    # Depression
+    cesd_mean = mean(CESD, na.rm = TRUE),
+    cesd_sd = sd(CESD, na.rm = TRUE),
+    
+    .groups = "drop"
+  )
+
+# Format for display
+table1_formatted <- data.frame(
+  Characteristic = c(
+    "N",
+    "Age, years, mean (SD)",
+    "Female, n (%)",
+    "White race, n (%)",
+    "Hispanic ethnicity, n (%)",
+    "BMI, kg/m², mean (SD)",
+    "Comorbidities, n (%)",
+    "  Hypertension",
+    "  Heart disease",
+    "  Stroke",
+    "Number of comorbidities, mean (SD)",
+    "Baseline ADL score, mean (SD)",
+    "Any ADL limitation, n (%)",
+    "IADL score, mean (SD)",
+    "CES-D score, mean (SD)"
+  ),
+  Oral_only = c(
+    format(table1$n[1], big.mark = ","),
+    sprintf("%.1f (%.1f)", table1$age_mean[1], table1$age_sd[1]),
+    sprintf("%d (%.1f)", table1$female_n[1], table1$female_pct[1]),
+    sprintf("%d (%.1f)", table1$white_n[1], table1$white_pct[1]),
+    sprintf("%d (%.1f)", table1$hispanic_n[1], table1$hispanic_pct[1]),
+    sprintf("%.1f (%.1f)", table1$bmi_mean[1], table1$bmi_sd[1]),
+    "",
+    sprintf("%.1f", table1$hibp_pct[1]),
+    sprintf("%.1f", table1$heart_pct[1]),
+    sprintf("%.1f", table1$stroke_pct[1]),
+    sprintf("%.2f (%.2f)", table1$comorbid_mean[1], table1$comorbid_sd[1]),
+    sprintf("%.2f (%.2f)", table1$adl_mean[1], table1$adl_sd[1]),
+    sprintf("%d (%.1f)", round(table1$n[1] * table1$any_adl_pct[1]/100), 
+            table1$any_adl_pct[1]),
+    sprintf("%.2f (%.2f)", table1$iadl_mean[1], table1$iadl_sd[1]),
+    sprintf("%.2f (%.2f)", table1$cesd_mean[1], table1$cesd_sd[1])
+  ),
+  No_medications = c(
+    format(table1$n[2], big.mark = ","),
+    sprintf("%.1f (%.1f)", table1$age_mean[2], table1$age_sd[2]),
+    sprintf("%d (%.1f)", table1$female_n[2], table1$female_pct[2]),
+    sprintf("%d (%.1f)", table1$white_n[2], table1$white_pct[2]),
+    sprintf("%d (%.1f)", table1$hispanic_n[2], table1$hispanic_pct[2]),
+    sprintf("%.1f (%.1f)", table1$bmi_mean[2], table1$bmi_sd[2]),
+    "",
+    sprintf("%.1f", table1$hibp_pct[2]),
+    sprintf("%.1f", table1$heart_pct[2]),
+    sprintf("%.1f", table1$stroke_pct[2]),
+    sprintf("%.2f (%.2f)", table1$comorbid_mean[2], table1$comorbid_sd[2]),
+    sprintf("%.2f (%.2f)", table1$adl_mean[2], table1$adl_sd[2]),
+    sprintf("%d (%.1f)", round(table1$n[2] * table1$any_adl_pct[2]/100), 
+            table1$any_adl_pct[2]),
+    sprintf("%.2f (%.2f)", table1$iadl_mean[2], table1$iadl_sd[2]),
+    sprintf("%.2f (%.2f)", table1$cesd_mean[2], table1$cesd_sd[2])
+  ),
+  Insulin = c(
+    format(table1$n[3], big.mark = ","),
+    sprintf("%.1f (%.1f)", table1$age_mean[3], table1$age_sd[3]),
+    sprintf("%d (%.1f)", table1$female_n[3], table1$female_pct[3]),
+    sprintf("%d (%.1f)", table1$white_n[3], table1$white_pct[3]),
+    sprintf("%d (%.1f)", table1$hispanic_n[3], table1$hispanic_pct[3]),
+    sprintf("%.1f (%.1f)", table1$bmi_mean[3], table1$bmi_sd[3]),
+    "",
+    sprintf("%.1f", table1$hibp_pct[3]),
+    sprintf("%.1f", table1$heart_pct[3]),
+    sprintf("%.1f", table1$stroke_pct[3]),
+    sprintf("%.2f (%.2f)", table1$comorbid_mean[3], table1$comorbid_sd[3]),
+    sprintf("%.2f (%.2f)", table1$adl_mean[3], table1$adl_sd[3]),
+    sprintf("%d (%.1f)", round(table1$n[3] * table1$any_adl_pct[3]/100), 
+            table1$any_adl_pct[3]),
+    sprintf("%.2f (%.2f)", table1$iadl_mean[3], table1$iadl_sd[3]),
+    sprintf("%.2f (%.2f)", table1$cesd_mean[3], table1$cesd_sd[3])
+  )
+)
+
+# Display
+kable(table1_formatted, 
+      col.names = c("Characteristic", "Oral Only", "No Medications", "Insulin"),
+      caption = "Table 1. Baseline Characteristics by Treatment Intensity (Wave 13, 2016)",
+      align = c("l", "c", "c", "c")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE) %>%
+  add_footnote("Values are n (%) or mean (SD) unless otherwise specified.",
+               notation = "none")
+
+# Save
+write.csv(table1_formatted, "Table1_Baseline_Characteristics.csv", row.names = FALSE)
+```
+
+## Table 2: Mixed-Effects Model Results (Full Sample vs Survivors)
+```{r}
+cat("\nCreating Table 2: Model Results Comparison...\n\n")
+
+# Fit models
+model_full <- lmer(adl_score ~ time_years * treatment_label + 
+                    baseline_age + female + baseline_comorbidities +
+                    (time_years | RAHHIDPN),
+                  data = long_data, REML = TRUE)
+
+model_survivors <- lmer(adl_score ~ time_years * treatment_label + 
+                         baseline_age + female + baseline_comorbidities +
+                         (time_years | RAHHIDPN),
+                       data = survivors, REML = TRUE)
+
+# Extract fixed effects
+full_effects <- tidy(model_full, effects = "fixed", conf.int = TRUE)
+surv_effects <- tidy(model_survivors, effects = "fixed", conf.int = TRUE)
+
+# Create comparison table
+table2 <- data.frame(
+  Parameter = c(
+    "Intercept",
+    "Time (years)",
+    "Treatment: No medications",
+    "Treatment: Insulin",
+    "Baseline age",
+    "Female sex",
+    "Number of comorbidities",
+    "Time × No medications",
+    "Time × Insulin"
+  ),
+  
+  Full_Sample_Beta = sprintf("%.3f", full_effects$estimate),
+  Full_Sample_CI = sprintf("(%.3f, %.3f)", 
+                           full_effects$conf.low, 
+                           full_effects$conf.high),
+  Full_Sample_P = ifelse(full_effects$p.value < 0.001, "<0.001",
+                         sprintf("%.3f", full_effects$p.value)),
+  
+  Survivors_Beta = sprintf("%.3f", surv_effects$estimate),
+  Survivors_CI = sprintf("(%.3f, %.3f)", 
+                         surv_effects$conf.low, 
+                         surv_effects$conf.high),
+  Survivors_P = ifelse(surv_effects$p.value < 0.001, "<0.001",
+                       sprintf("%.3f", surv_effects$p.value))
+)
+
+# Display
+kable(table2,
+      col.names = c("Parameter", "β", "95% CI", "P", "β", "95% CI", "P"),
+      caption = "Table 2. Linear Mixed-Effects Model Results: Full Sample vs 6-Year Survivors",
+      align = c("l", "r", "l", "r", "r", "l", "r")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE) %>%
+  add_header_above(c(" " = 1, "Full Sample (N=4,450)" = 3, 
+                     "Survivors Only (N=3,370)" = 3)) %>%
+  add_footnote(c("Reference group: Oral only treatment",
+                 "Models adjusted for baseline age, sex, and number of comorbidities",
+                 "Random intercepts and slopes for time included"),
+               notation = "none")
+
+# Save
+write.csv(table2, "Table2_Model_Comparison.csv", row.names = FALSE)
+```
+
+## Table 3: Predicted ADL Trajctories
+```{r}
+cat("\nCreating Table 3: Predicted Trajectories...\n\n")
+
+# Generate predictions - Full sample
+pred_full <- expand.grid(
+  time_years = c(0, 2, 4, 6),
+  treatment_label = c("Oral only", "No medications", "Insulin"),
+  baseline_age = mean(long_data$baseline_age, na.rm = TRUE),
+  female = 0.5,  # Population average
+  baseline_comorbidities = mean(long_data$baseline_comorbidities, na.rm = TRUE)
+)
+pred_full$predicted <- predict(model_full, newdata = pred_full, re.form = NA)
+
+# Generate predictions - Survivors
+pred_surv <- expand.grid(
+  time_years = c(0, 2, 4, 6),
+  treatment_label = c("Oral only", "No medications", "Insulin"),
+  baseline_age = mean(survivors$baseline_age, na.rm = TRUE),
+  female = 0.5,
+  baseline_comorbidities = mean(survivors$baseline_comorbidities, na.rm = TRUE)
+)
+pred_surv$predicted <- predict(model_survivors, newdata = pred_surv, re.form = NA)
+
+# Format table
+table3 <- pred_full %>%
+  select(treatment_label, time_years, predicted) %>%
+  rename(full_pred = predicted) %>%
+  left_join(
+    pred_surv %>% select(treatment_label, time_years, predicted) %>%
+      rename(surv_pred = predicted),
+    by = c("treatment_label", "time_years")
+  ) %>%
+  mutate(
+    Treatment = as.character(treatment_label),
+    Year = as.integer(time_years),
+    Full_Sample = sprintf("%.2f", full_pred),
+    Survivors = sprintf("%.2f", surv_pred),
+    Difference = sprintf("%.2f", full_pred - surv_pred)
+  ) %>%
+  select(Treatment, Year, Full_Sample, Survivors, Difference) %>%
+  arrange(Treatment, Year)
+
+# Display
+kable(table3,
+      col.names = c("Treatment Group", "Year", "Full Sample", 
+                    "Survivors Only", "Difference"),
+      caption = "Table 3. Predicted Mean ADL Scores Over Time by Treatment Intensity",
+      align = c("l", "c", "r", "r", "r")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE) %>%
+  pack_rows("Oral only", 1, 4) %>%
+  pack_rows("No medications", 5, 8) %>%
+  pack_rows("Insulin", 9, 12) %>%
+  add_footnote(c("Predictions from adjusted mixed-effects models",
+                 "Values represent predicted mean ADL score (0-6 scale)",
+                 "Difference = Full Sample - Survivors Only (positive values indicate lower scores in survivor sample)"),
+               notation = "none")
+
+# Save
+write.csv(table3, "Table3_Predicted_Trajectories.csv", row.names = FALSE)
+```
+
+##Table 4: Attrition and Mortality Summary
+```{r}
+cat("\nCreating Table 4: Attrition Summary...\n\n")
+
+# Calculate mortality by treatment
+mortality_summary <- long_data %>%
+  filter(wave == 13) %>%
+  mutate(died = !is.na(RADYEAR) & RADYEAR <= 2022) %>%
+  group_by(treatment_label) %>%
+  summarise(
+    n_baseline = n(),
+    n_deaths = sum(died, na.rm = TRUE),
+    mortality_pct = mean(died, na.rm = TRUE) * 100,
+    n_survivors = n() - n_deaths,
+    .groups = "drop"
+  )
+
+# Compare baseline ADL: died vs survived
+baseline_comparison <- long_data %>%
+  filter(wave == 13) %>%
+  mutate(died = !is.na(RADYEAR) & RADYEAR <= 2022) %>%
+  group_by(died) %>%
+  summarise(
+    n = n(),
+    mean_age = mean(age_years, na.rm = TRUE),
+    mean_adl = mean(adl_score, na.rm = TRUE),
+    pct_any_adl = mean(adl_score > 0, na.rm = TRUE) * 100,
+    .groups = "drop"
+  )
+
+# Format mortality table
+table4a <- data.frame(
+  Treatment = c("Oral only", "No medications", "Insulin", "Overall"),
+  N_Baseline = c(mortality_summary$n_baseline, sum(mortality_summary$n_baseline)),
+  Deaths = c(mortality_summary$n_deaths, sum(mortality_summary$n_deaths)),
+  Mortality_Pct = c(sprintf("%.1f", mortality_summary$mortality_pct),
+                    sprintf("%.1f", sum(mortality_summary$n_deaths) / 
+                              sum(mortality_summary$n_baseline) * 100)),
+  Survivors = c(mortality_summary$n_survivors, sum(mortality_summary$n_survivors))
+)
+
+kable(table4a,
+      col.names = c("Treatment Group", "Baseline N", "Deaths", 
+                    "Mortality (%)", "Survivors"),
+      caption = "Table 4A. Mortality During 6-Year Follow-Up by Treatment Intensity",
+      align = c("l", "r", "r", "r", "r")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE) %>%
+  row_spec(4, bold = TRUE)
+
+# Format baseline comparison
+table4b <- data.frame(
+  Status = c("Died (2016-2022)", "Survived 6 years"),
+  N = baseline_comparison$n,
+  Mean_Age = sprintf("%.1f", baseline_comparison$mean_age),
+  Mean_ADL = sprintf("%.2f", baseline_comparison$mean_adl),
+  Any_ADL_Pct = sprintf("%.1f", baseline_comparison$pct_any_adl)
+)
+
+kable(table4b,
+      col.names = c("Survival Status", "N", "Mean Age (years)", 
+                    "Mean ADL Score", "Any ADL (%)"),
+      caption = "Table 4B. Baseline Characteristics by Survival Status",
+      align = c("l", "r", "r", "r", "r")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE) %>%
+  add_footnote("T-test for mean ADL: t = 16.13, p < 0.001",
+               notation = "none")
+
+# Save both
+write.csv(table4a, "Table4A_Mortality_Summary.csv", row.names = FALSE)
+write.csv(table4b, "Table4B_Baseline_By_Survival.csv", row.names = FALSE)
+
+cat("\n✓ All publication tables created and saved!\n")
+cat("\nFiles created:\n")
+cat("  - Table1_Baseline_Characteristics.csv\n")
+cat("  - Table2_Model_Comparison.csv\n")
+cat("  - Table3_Predicted_Trajectories.csv\n")
+cat("  - Table4A_Mortality_Summary.csv\n")
+cat("  - Table4B_Baseline_By_Survival.csv\n")
+```
+
+#Phase 7: Polished Sensitivity Analysis Figure
+```{r}
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+library(patchwork)
+
+# Load data
+long_data <- read.csv("hrs_diabetes_longitudinal.csv")
+
+# Prepare data
+long_data <- long_data %>%
+  mutate(
+    treatment_label = factor(treatment_label, 
+                             levels = c("Oral only", "No medications", "Insulin")),
+    time_years = time_since_baseline,
+    baseline_age = ave(age_years, RAHHIDPN, FUN = function(x) x[1]),
+    female = ifelse(RAGENDER == 2, 1, 0),
+    baseline_comorbidities = ave(comorbidity_count, RAHHIDPN, 
+                                  FUN = function(x) x[1])
+  )
+
+# Identify survivors
+survivors <- long_data %>%
+  group_by(RAHHIDPN) %>%
+  filter(is.na(first(RADYEAR)) | first(RADYEAR) > 2022) %>%
+  ungroup()
+
+cat("Creating polished sensitivity analysis figure...\n\n")
+```
+
+## Fitting Models
+```{r}
+model_full <- lmer(adl_score ~ time_years * treatment_label + 
+                    baseline_age + female + baseline_comorbidities +
+                    (time_years | RAHHIDPN),
+                  data = long_data, REML = TRUE)
+
+model_survivors <- lmer(adl_score ~ time_years * treatment_label + 
+                         baseline_age + female + baseline_comorbidities +
+                         (time_years | RAHHIDPN),
+                       data = survivors, REML = TRUE)
+
+# Generate Predictions w/ Confidence Intervals
+# Create prediction grid
+pred_grid <- expand.grid(
+  time_years = seq(0, 6, by = 0.1),
+  treatment_label = levels(long_data$treatment_label),
+  baseline_age = mean(long_data$baseline_age, na.rm = TRUE),
+  female = 0.5,
+  baseline_comorbidities = mean(long_data$baseline_comorbidities, na.rm = TRUE)
+)
+
+# Predictions from full sample
+pred_full <- pred_grid %>%
+  mutate(
+    predicted = predict(model_full, newdata = ., re.form = NA),
+    sample = "Full Sample\n(includes deaths)"
+  )
+
+# Predictions from survivors
+pred_surv <- pred_grid %>%
+  mutate(
+    predicted = predict(model_survivors, newdata = ., re.form = NA),
+    sample = "Survivors Only\n(6-year survivors)"
+  )
+
+# Combine
+pred_combined <- bind_rows(pred_full, pred_surv) %>%
+  mutate(
+    sample = factor(sample, 
+                    levels = c("Full Sample\n(includes deaths)", 
+                              "Survivors Only\n(6-year survivors)"))
+  )
+```
+
+## Creating Main Figure
+```{r}
+# Color palette
+colors <- c("#66c2a5", "#fc8d62", "#8da0cb")  # Oral, No meds, Insulin
+
+main_plot <- ggplot(pred_combined,
+                    aes(x = time_years, y = predicted,
+                        color = treatment_label, 
+                        linetype = sample,
+                        group = interaction(treatment_label, sample))) +
+  geom_line(size = 1.3) +
+  scale_color_manual(values = colors,
+                     name = "Treatment Intensity") +
+  scale_linetype_manual(values = c("solid", "dashed"),
+                        name = "Analysis Sample") +
+  labs(
+    title = "Sensitivity Analysis: Impact of Selective Survival on ADL Trajectories",
+    subtitle = "Comparing full sample (solid lines) versus 6-year survivors only (dashed lines)",
+    x = "Years Since Baseline (2016)",
+    y = "Predicted ADL Score (0-6)",
+    caption = "Note: Higher scores indicate more disability. Models adjusted for age, sex, and comorbidities."
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 11, color = "gray30"),
+    plot.caption = element_text(size = 9, color = "gray50", hjust = 0),
+    legend.position = "bottom",
+    legend.box = "vertical",
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "gray90"),
+    axis.title = element_text(face = "bold")
+  ) +
+  scale_x_continuous(breaks = seq(0, 6, 2)) +
+  scale_y_continuous(breaks = seq(0, 1.4, 0.2), limits = c(0, 1.4))
+
+# Adding anotations
+# Calculate slopes for annotations
+full_coef <- fixef(model_full)
+surv_coef <- fixef(model_survivors)
+
+# Insulin group slopes
+insulin_slope_full <- full_coef["time_years"] + 
+  full_coef["time_years:treatment_labelInsulin"]
+insulin_slope_surv <- surv_coef["time_years"] + 
+  surv_coef["time_years:treatment_labelInsulin"]
+
+# Add annotation boxes - positioned at bottom near orange "No medications" line
+annotation_data <- data.frame(
+  x = c(0.3, 0.3, 0.3),
+  y = c(0.30, 0.22, 0.14),
+  label = c(
+    "Insulin Group Slopes:",
+    sprintf("Full sample: %.3f pts/yr", insulin_slope_full),
+    sprintf("Survivors only: %.3f pts/yr", insulin_slope_surv)
+  ),
+  hjust = c(0, 0, 0)
+)
+
+main_plot <- main_plot +
+  annotate("rect", xmin = 0.1, xmax = 2.8, ymin = 0.11, ymax = 0.33,
+           fill = "white", color = "gray60", alpha = 0.95, size = 0.5) +
+  geom_text(data = annotation_data,
+            aes(x = x, y = y, label = label, hjust = hjust),
+            size = 3.3, color = "gray20", inherit.aes = FALSE,
+            fontface = c("bold", "plain", "plain"))
+```
+
+## Creating Supplementary Panel: Change over 6 Years
+```{r}
+# Calculate 6-year changes
+change_data <- pred_combined %>%
+  filter(time_years %in% c(0, 6)) %>%
+  pivot_wider(names_from = time_years, values_from = predicted,
+              names_prefix = "year_") %>%
+  mutate(change = year_6 - year_0) %>%
+  select(treatment_label, sample, change)
+
+change_plot <- ggplot(change_data,
+                     aes(x = treatment_label, y = change, 
+                         fill = sample)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_fill_manual(values = c("steelblue", "coral"),
+                    name = "Analysis Sample") +
+  labs(
+    title = "6-Year Change in ADL Score by Treatment and Sample",
+    x = "Treatment Intensity",
+    y = "Change in ADL Score\n(Negative = Improvement)",
+    caption = "Values closer to zero indicate minimal change over time"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", size = 12),
+    plot.caption = element_text(size = 9, color = "gray50", hjust = 0),
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(t = 10, r = 10, b = 10, l = 10)
+  ) +
+  geom_text(aes(label = sprintf("%.2f", change)),
+            position = position_dodge(width = 0.8),
+            vjust = ifelse(change_data$change < 0, -0.3, 1.3),
+            size = 3) +
+  coord_cartesian(ylim = c(min(change_data$change) - 0.1, 0.15), 
+                  clip = "off") +
+  theme(plot.margin = margin(t = 20, r = 10, b = 10, l = 10))
+
+#Combine the plots
+
+combined_figure <- main_plot / change_plot + 
+  plot_layout(heights = c(2, 1)) +
+  plot_annotation(
+    tag_levels = 'A',
+    theme = theme(plot.tag = element_text(face = "bold", size = 14))
+  )
+
+print(combined_figure)
+
+# Save high-resolution version
+ggsave("Figure_Sensitivity_Analysis_Publication.png",
+       combined_figure,
+       width = 12, height = 10, dpi = 300, bg = "white")
+
+ggsave("Figure_Sensitivity_Analysis_Publication.pdf",
+       combined_figure,
+       width = 12, height = 10, device = "pdf")
+
+#Side-by-side Version
+# Panel A: Full sample
+panel_full <- pred_full %>%
+  ggplot(aes(x = time_years, y = predicted, 
+             color = treatment_label, group = treatment_label)) +
+  geom_line(size = 1.3) +
+  scale_color_manual(values = colors) +
+  labs(
+    title = "A. Full Sample (N=4,450)",
+    subtitle = "Includes 1,080 deaths (24.3%)",
+    x = "Years Since Baseline",
+    y = "Predicted ADL Score"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(size = 10, color = "gray40"),
+    legend.position = "none",
+    panel.grid.minor = element_blank()
+  ) +
+  scale_y_continuous(limits = c(0.4, 1.4), breaks = seq(0.4, 1.4, 0.2))
+
+# Panel B: Survivors only
+panel_surv <- pred_surv %>%
+  ggplot(aes(x = time_years, y = predicted, 
+             color = treatment_label, group = treatment_label)) +
+  geom_line(size = 1.3) +
+  scale_color_manual(values = colors, name = "Treatment Intensity") +
+  labs(
+    title = "B. Survivors Only (N=3,370)",
+    subtitle = "6-year survivors, excluding deaths",
+    x = "Years Since Baseline",
+    y = "Predicted ADL Score"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(size = 10, color = "gray40"),
+    legend.position = "bottom",
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(t = 20, r = 10, b = 10, l = 10)
+  ) +
+  scale_y_continuous(limits = c(0.4, 1.4), breaks = seq(0.4, 1.4, 0.2))
+
+# Combine side-by-side
+side_by_side <- panel_full + panel_surv +
+  plot_annotation(
+    title = "Sensitivity Analysis: Full Sample vs 6-Year Survivors",
+    caption = "Note: Higher scores = more disability. Models adjusted for age, sex, and comorbidities.",
+    theme = theme(
+      plot.title = element_text(face = "bold", size = 14),
+      plot.caption = element_text(size = 9, color = "gray50", hjust = 0)
+    )
+  )
+
+print(side_by_side)
+
+ggsave("Figure_Sensitivity_SideBySide.png",
+       side_by_side,
+       width = 12, height = 5, dpi = 300, bg = "white")
+
+cat("\n✓ Publication figures created!\n\n")
+cat("Files saved:\n")
+cat("  - Figure_Sensitivity_Analysis_Publication.png (main figure)\n")
+cat("  - Figure_Sensitivity_Analysis_Publication.pdf (print version)\n")
+cat("  - Figure_Sensitivity_SideBySide.png (alternative layout)\n")
+```
+
+#Phase 8: Kaplan-Meier Curve by Treatment Intensity
+```{r}
+# Set CRAN mirror for package installation
+options(repos = c(CRAN = "https://cran.rstudio.com/"))
+
+# Load required packages (install if needed)
+required_packages <- c("tidyverse", "survival", "survminer", "broom", "knitr", "kableExtra")
+
+for (pkg in required_packages) {
+  if (!require(pkg, character.only = TRUE, quietly = TRUE)) {
+    install.packages(pkg, dependencies = TRUE)
+    library(pkg, character.only = TRUE)
+  }
+}
+
+# Load data
+long_data <- read.csv("hrs_diabetes_longitudinal.csv")
+
+# Verify data loaded
+cat("Loaded data dimensions:", nrow(long_data), "rows x", ncol(long_data), "columns\n")
+cat("Available variables:", paste(head(names(long_data), 10), collapse = ", "), "...\n\n")
+
+cat("=== SURVIVAL ANALYSIS ===\n\n")
+```
+
+## Create Survival Data
+```{r}
+# Create survival dataset (one row per person at baseline)
+surv_data <- long_data %>%
+  filter(wave == 13) %>%
+  mutate(
+    # Event indicator: 1 = died during study, 0 = censored (alive at end)
+    died = ifelse(!is.na(RADYEAR) & RADYEAR <= 2022, 1, 0),
+    
+    # Time to event (in years from 2016 baseline)
+    time_to_event = case_when(
+      died == 1 ~ RADYEAR - 2016,  # Time to death
+      TRUE ~ 6                      # Censored at 6 years (2022)
+    ),
+    
+    # Ensure time is positive
+    time_to_event = pmax(time_to_event, 0.1),
+    
+    # Treatment factor
+    treatment_label = factor(treatment_label,
+                             levels = c("Oral only", "No medications", "Insulin")),
+    
+    # Baseline characteristics (already in years from Step 1)
+    female = ifelse(RAGENDER == 2, 1, 0),
+    baseline_adl = adl_score
+    
+    # Note: age_years should already exist from the reshape step
+  ) %>%
+  # CRITICAL: Remove rows with missing treatment or key variables
+  filter(!is.na(treatment_label),
+         !is.na(time_to_event),
+         !is.na(died),
+         !is.na(age_years))
+
+cat("Sample size:", nrow(surv_data), "\n")
+cat("Events (deaths):", sum(surv_data$died), "\n")
+cat("Censored:", sum(surv_data$died == 0), "\n\n")
+
+# Summary by treatment
+surv_summary <- surv_data %>%
+  group_by(treatment_label) %>%
+  summarise(
+    n = n(),
+    deaths = sum(died),
+    censored = sum(died == 0),
+    mortality_pct = mean(died) * 100,
+    median_followup = median(time_to_event),
+    .groups = "drop"
+  )
+
+cat("Events by treatment group:\n")
+print(surv_summary)
+```
+
+## Kaplan-Meier Survival Curves
+```{r}
+cat("\n\nFITTING KAPLAN-MEIER CURVES...\n")
+
+# Fit survival object
+surv_obj <- Surv(time = surv_data$time_to_event, 
+                 event = surv_data$died)
+
+# Fit Kaplan-Meier by treatment group
+km_fit <- survfit(surv_obj ~ treatment_label, 
+                  data = surv_data)
+
+# Print summary
+print(summary(km_fit, times = c(0, 2, 4, 6)))
+
+# Extract survival probabilities at key timepoints
+km_summary <- summary(km_fit, times = c(0, 2, 4, 6))
+
+surv_table <- data.frame(
+  Treatment = rep(c("Oral only", "No medications", "Insulin"), each = 4),
+  Time = rep(c(0, 2, 4, 6), 3),
+  N_at_risk = km_summary$n.risk,
+  N_events = km_summary$n.event,
+  Survival = round(km_summary$surv, 4),
+  SE = round(km_summary$std.err, 4),
+  Lower_CI = round(km_summary$lower, 4),
+  Upper_CI = round(km_summary$upper, 4)
+)
+
+cat("\nSurvival probabilities by treatment and time:\n")
+print(surv_table)
+```
+
+##Log-Rank Test
+```{r}
+cat("\n\nLOG-RANK TEST FOR TREATMENT DIFFERENCES:\n")
+
+logrank_test <- survdiff(surv_obj ~ treatment_label, 
+                         data = surv_data)
+
+print(logrank_test)
+
+if (logrank_test$pvalue < 0.05) {
+  cat("\n*** Survival curves differ significantly by treatment (p <", 
+      round(logrank_test$pvalue, 4), ") ***\n")
+} else {
+  cat("\nNo significant difference in survival by treatment (p =", 
+      round(logrank_test$pvalue, 4), ")\n")
+}
+```
+
+## Pair-wise Comparisons
+```{r}
+cat("\n\nPAIRWISE LOG-RANK COMPARISONS:\n\n")
+
+# Oral vs No meds
+oral_nomeds_data <- surv_data %>%
+  filter(treatment_label %in% c("Oral only", "No medications")) %>%
+  mutate(treatment_label = droplevels(treatment_label))
+
+oral_nomeds <- survdiff(Surv(time_to_event, died) ~ treatment_label,
+                        data = oral_nomeds_data)
+cat("Oral only vs No medications: p =", 
+    round(pchisq(oral_nomeds$chisq, df = 1, lower.tail = FALSE), 4), "\n")
+
+# Oral vs Insulin
+oral_insulin_data <- surv_data %>%
+  filter(treatment_label %in% c("Oral only", "Insulin")) %>%
+  mutate(treatment_label = droplevels(treatment_label))
+
+oral_insulin <- survdiff(Surv(time_to_event, died) ~ treatment_label,
+                         data = oral_insulin_data)
+cat("Oral only vs Insulin: p =", 
+    round(pchisq(oral_insulin$chisq, df = 1, lower.tail = FALSE), 4), "\n")
+
+# No meds vs Insulin
+nomeds_insulin_data <- surv_data %>%
+  filter(treatment_label %in% c("No medications", "Insulin")) %>%
+  mutate(treatment_label = droplevels(treatment_label))
+
+nomeds_insulin <- survdiff(Surv(time_to_event, died) ~ treatment_label,
+                          data = nomeds_insulin_data)
+cat("No medications vs Insulin: p =", 
+    round(pchisq(nomeds_insulin$chisq, df = 1, lower.tail = FALSE), 4), "\n")
+```
+
+## Cox Proportional Hazards Models
+```{r}
+cat("\n\nCOX PROPORTIONAL HAZARDS MODELS:\n")
+cat("=" %>% rep(60) %>% paste(collapse = ""), "\n\n")
+
+# Unadjusted model
+cox_unadjusted <- coxph(surv_obj ~ treatment_label, 
+                        data = surv_data)
+
+cat("UNADJUSTED MODEL (Treatment only):\n")
+print(summary(cox_unadjusted))
+
+# Adjusted model
+cox_adjusted <- coxph(surv_obj ~ treatment_label + age_years + 
+                       female + baseline_adl + comorbidity_count,
+                     data = surv_data)
+
+cat("\n\nADJUSTED MODEL (Treatment + covariates):\n")
+print(summary(cox_adjusted))
+
+# Extract hazard ratios
+hr_unadjusted <- tidy(cox_unadjusted, exponentiate = TRUE, conf.int = TRUE)
+hr_adjusted <- tidy(cox_adjusted, exponentiate = TRUE, conf.int = TRUE)
+
+# Create HR table
+hr_table <- data.frame(
+  Variable = c("No medications vs Oral only",
+               "Insulin vs Oral only",
+               "Age (per year)",
+               "Female sex",
+               "Baseline ADL score",
+               "Number of comorbidities"),
+  HR_Unadjusted = c(
+    sprintf("%.2f (%.2f-%.2f)", 
+            hr_unadjusted$estimate[1], 
+            hr_unadjusted$conf.low[1], 
+            hr_unadjusted$conf.high[1]),
+    sprintf("%.2f (%.2f-%.2f)", 
+            hr_unadjusted$estimate[2], 
+            hr_unadjusted$conf.low[2], 
+            hr_unadjusted$conf.high[2]),
+    "—", "—", "—", "—"
+  ),
+  P_Unadjusted = c(
+    ifelse(hr_unadjusted$p.value[1] < 0.001, "<0.001",
+           sprintf("%.3f", hr_unadjusted$p.value[1])),
+    ifelse(hr_unadjusted$p.value[2] < 0.001, "<0.001",
+           sprintf("%.3f", hr_unadjusted$p.value[2])),
+    "—", "—", "—", "—"
+  ),
+  HR_Adjusted = c(
+    sprintf("%.2f (%.2f-%.2f)", 
+            hr_adjusted$estimate[1], 
+            hr_adjusted$conf.low[1], 
+            hr_adjusted$conf.high[1]),
+    sprintf("%.2f (%.2f-%.2f)", 
+            hr_adjusted$estimate[2], 
+            hr_adjusted$conf.low[2], 
+            hr_adjusted$conf.high[2]),
+    sprintf("%.2f (%.2f-%.2f)", 
+            hr_adjusted$estimate[3], 
+            hr_adjusted$conf.low[3], 
+            hr_adjusted$conf.high[3]),
+    sprintf("%.2f (%.2f-%.2f)", 
+            hr_adjusted$estimate[4], 
+            hr_adjusted$conf.low[4], 
+            hr_adjusted$conf.high[4]),
+    sprintf("%.2f (%.2f-%.2f)", 
+            hr_adjusted$estimate[5], 
+            hr_adjusted$conf.low[5], 
+            hr_adjusted$conf.high[5]),
+    sprintf("%.2f (%.2f-%.2f)", 
+            hr_adjusted$estimate[6], 
+            hr_adjusted$conf.low[6], 
+            hr_adjusted$conf.high[6])
+  ),
+  P_Adjusted = sapply(hr_adjusted$p.value, function(p) {
+    ifelse(p < 0.001, "<0.001", sprintf("%.3f", p))
+  })
+)
+
+cat("\n\nHAZARD RATIOS TABLE:\n")
+print(hr_table)
+```
+
+##Visualization
+```{r}
+cat("\n\nCREATING KAPLAN-MEIER PLOTS...\n")
+
+# Color palette matching your other figures
+colors <- c("#66c2a5", "#fc8d62", "#8da0cb")
+
+# Main Kaplan-Meier plot
+km_plot <- ggsurvplot(
+  km_fit,
+  data = surv_data,
+  
+  # Aesthetics
+  palette = colors,
+  linetype = "solid",
+  size = 1.3,
+  
+  # Confidence intervals
+  conf.int = TRUE,
+  conf.int.alpha = 0.15,
+  
+  # Risk table
+  risk.table = TRUE,
+  risk.table.height = 0.3,
+  risk.table.fontsize = 3.5,
+  
+  # Censoring marks
+  censor = TRUE,
+  censor.shape = "|",
+  censor.size = 3,
+  
+  # Labels
+  title = "Kaplan-Meier Survival Curves by Treatment Intensity",
+  xlab = "Years Since Baseline (2016)",
+  ylab = "Survival Probability",
+  legend.title = "Treatment Intensity",
+  legend.labs = c("Oral only", "No medications", "Insulin"),
+  
+  # P-value
+  pval = TRUE,
+  pval.coord = c(0.5, 0.15),
+  pval.size = 4,
+  
+  # Axes
+  xlim = c(0, 6),
+  break.x.by = 1,
+  
+  # Theme
+  ggtheme = theme_minimal(base_size = 12),
+  font.main = c(14, "bold"),
+  font.x = c(12, "bold"),
+  font.y = c(12, "bold"),
+  font.legend = c(11, "plain")
+)
+
+print(km_plot)
+
+# Save plot
+ggsave("Figure_KaplanMeier_Survival.png",
+       print(km_plot),
+       width = 10, height = 8, dpi = 300, bg = "white")
+```
+
+##Cumulatove Incidence (Mortality) Plot
+```{r}
+# Calculate cumulative mortality (1 - survival)
+km_data <- data.frame(
+  time = km_summary$time,
+  treatment = rep(c("Oral only", "No medications", "Insulin"), each = 4),
+  survival = km_summary$surv,
+  mortality = 1 - km_summary$surv,
+  lower = 1 - km_summary$upper,
+  upper = 1 - km_summary$lower
+)
+
+mortality_plot <- ggplot(km_data, 
+                        aes(x = time, y = mortality * 100, 
+                            color = treatment, fill = treatment,
+                            group = treatment)) +
+  geom_line(size = 1.3) +
+  geom_ribbon(aes(ymin = lower * 100, ymax = upper * 100), 
+              alpha = 0.15, color = NA) +
+  scale_color_manual(values = colors, name = "Treatment Intensity") +
+  scale_fill_manual(values = colors, name = "Treatment Intensity") +
+  labs(
+    title = "Cumulative Mortality by Treatment Intensity",
+    subtitle = "6-year follow-up (2016-2022)",
+    x = "Years Since Baseline",
+    y = "Cumulative Mortality (%)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 11, color = "gray40"),
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  ) +
+  scale_x_continuous(breaks = 0:6) +
+  scale_y_continuous(breaks = seq(0, 40, 10), limits = c(0, 40))
+
+print(mortality_plot)
+
+ggsave("Figure_Cumulative_Mortality.png",
+       mortality_plot,
+       width = 10, height = 6, dpi = 300, bg = "white")
+```
+
+##Survival by Baseline ADL Disability
+```{r}
+cat("\n\nSURVIVAL BY BASELINE ADL DISABILITY:\n")
+
+# Categorize baseline ADL
+surv_data <- surv_data %>%
+  mutate(
+    adl_category = cut(baseline_adl, 
+                       breaks = c(-0.1, 0, 1, 2, 6),
+                       labels = c("None (0)", "Mild (1)", 
+                                 "Moderate (2)", "Severe (3+)"))
+  )
+
+# Fit KM by ADL category
+km_adl <- survfit(Surv(time_to_event, died) ~ adl_category,
+                  data = surv_data)
+
+# Plot
+km_adl_plot <- ggsurvplot(
+  km_adl,
+  data = surv_data,
+  palette = "Dark2",
+  conf.int = TRUE,
+  pval = TRUE,
+  risk.table = TRUE,
+  risk.table.height = 0.3,
+  title = "Survival by Baseline ADL Disability Category",
+  xlab = "Years Since Baseline",
+  ylab = "Survival Probability",
+  legend.title = "Baseline ADL",
+  ggtheme = theme_minimal(base_size = 12)
+)
+
+print(km_adl_plot)
+
+ggsave("Figure_KM_by_ADL_Category.png",
+       print(km_adl_plot),
+       width = 10, height = 8, dpi = 300, bg = "white")
+
+```
+
+## Save results
+```{r}
+write.csv(surv_table, "Table_Survival_Probabilities.csv", row.names = FALSE)
+write.csv(hr_table, "Table_Hazard_Ratios.csv", row.names = FALSE)
+write.csv(surv_summary, "Summary_Events_by_Treatment.csv", row.names = FALSE)
+
+cat("\n\n✓ Survival analysis complete!\n")
+cat("\nFiles saved:\n")
+cat("  - Figure_KaplanMeier_Survival.png (main KM curve)\n")
+cat("  - Figure_Cumulative_Mortality.png (mortality curves)\n")
+cat("  - Figure_KM_by_ADL_Category.png (KM by baseline ADL)\n")
+cat("  - Table_Survival_Probabilities.csv\n")
+cat("  - Table_Hazard_Ratios.csv\n")
+cat("  - Summary_Events_by_Treatment.csv\n")
+
+cat("\n=== KEY FINDINGS ===\n")
+cat("Overall log-rank test p-value:", round(logrank_test$pvalue, 4), "\n")
+cat("Insulin vs Oral HR (unadjusted):", 
+    sprintf("%.2f (95%% CI: %.2f-%.2f)", 
+            hr_unadjusted$estimate[2],
+            hr_unadjusted$conf.low[2],
+            hr_unadjusted$conf.high[2]), "\n")
+cat("Insulin vs Oral HR (adjusted):", 
+    sprintf("%.2f (95%% CI: %.2f-%.2f)", 
+            hr_adjusted$estimate[2],
+            hr_adjusted$conf.low[2],
+            hr_adjusted$conf.high[2]), "\n")
+```

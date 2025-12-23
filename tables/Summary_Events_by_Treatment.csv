@@ -1,0 +1,4 @@
+"treatment_label","n","deaths","censored","mortality_pct","median_followup"
+"Oral only",2814,551,2263,19.580668088131,6
+"No medications",325,81,244,24.9230769230769,6
+"Insulin",1311,448,863,34.1723874904651,6

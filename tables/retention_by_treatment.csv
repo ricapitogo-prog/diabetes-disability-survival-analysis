@@ -1,0 +1,13 @@
+"treatment_label","calendar_year","n_with_adl","retention_rate"
+"Insulin",2016,1311,100
+"Insulin",2018,1311,100
+"Insulin",2020,1311,100
+"Insulin",2022,1311,100
+"No medications",2016,325,100
+"No medications",2018,325,100
+"No medications",2020,325,100
+"No medications",2022,325,100
+"Oral only",2016,2814,100
+"Oral only",2018,2814,100
+"Oral only",2020,2814,100
+"Oral only",2022,2814,100
